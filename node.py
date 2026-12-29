@@ -11,6 +11,7 @@ NODE_ID = os.environ["NODE_ID"]
 PEERS = os.environ["PEERS"].split(",")
 
 lamport = 0
+vector_clock = {NODE_ID: 0}
 messages = []
 received_ids = set()
 lock = threading.Lock()
@@ -44,7 +45,8 @@ def record(message):
     messages.append({
         "text": message["text"],
         "from": message["from"],
-        "lamport": message["lamport"]
+        "lamport": message["lamport"],
+        "vc": message["vc"].copy()
     })
 
 
@@ -84,12 +86,14 @@ class Handler(BaseHTTPRequestHandler):
 
             with lock:
                 lamport += 1
+                vector_clock[NODE_ID] += 1
 
                 message = {
                     "id": str(uuid.uuid4()),
                     "text": body["text"],
                     "from": NODE_ID,
-                    "lamport": lamport
+                    "lamport": lamport,
+                    "vc": vector_clock.copy()
                 }
 
                 received_ids.add(message["id"])
@@ -107,6 +111,10 @@ class Handler(BaseHTTPRequestHandler):
                 if message["id"] not in received_ids:
                     received_ids.add(message["id"])
                     lamport = max(lamport, message["lamport"]) + 1
+                    for node, counter in message["vc"].items():
+                        vector_clock[node] = max(vector_clock.get(node, 0), counter)
+
+                    vector_clock[NODE_ID] += 1
                     record(message)
 
             return self.reply(200, {"status": "ok"})
