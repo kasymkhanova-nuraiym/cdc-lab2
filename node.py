@@ -14,6 +14,8 @@ lamport = 0
 vector_clock = {NODE_ID: 0}
 messages = []
 received_ids = set()
+seen = {}
+pending = {}
 lock = threading.Lock()
 
 outboxes = {peer: queue.Queue() for peer in PEERS}
@@ -42,12 +44,40 @@ def deliver(peer, outbox):
 
 
 def record(message):
+    sender = message["from"]
+    seen[sender] = seen.get(sender, 0) + 1
     messages.append({
         "text": message["text"],
         "from": message["from"],
         "lamport": message["lamport"],
         "vc": message["vc"].copy()
     })
+
+
+def drain_pending():
+    global lamport
+
+    while True:
+        progress = False
+
+        for mid, message in list(pending.items()):
+            if all(seen.get(node, 0) >= count
+                   for node, count in message["seen"].items()):
+
+                lamport = max(lamport, message["lamport"]) + 1
+
+                for node, counter in message["vc"].items():
+                    vector_clock[node] = max(
+                        vector_clock.get(node, 0), counter
+                    )
+
+                vector_clock[NODE_ID] += 1
+                record(message)
+                del pending[mid]
+                progress = True
+
+        if not progress:
+            break
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,7 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                     "text": body["text"],
                     "from": NODE_ID,
                     "lamport": lamport,
-                    "vc": vector_clock.copy()
+                    "vc": vector_clock.copy(),
+                    "seen": seen.copy()
                 }
 
                 received_ids.add(message["id"])
@@ -110,12 +141,8 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 if message["id"] not in received_ids:
                     received_ids.add(message["id"])
-                    lamport = max(lamport, message["lamport"]) + 1
-                    for node, counter in message["vc"].items():
-                        vector_clock[node] = max(vector_clock.get(node, 0), counter)
-
-                    vector_clock[NODE_ID] += 1
-                    record(message)
+                    pending[message["id"]] = message
+                    drain_pending()
 
             return self.reply(200, {"status": "ok"})
 
